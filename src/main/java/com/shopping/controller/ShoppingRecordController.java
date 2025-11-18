@@ -3,6 +3,8 @@ package com.shopping.controller;
 import com.alibaba.fastjson.JSONArray;
 import com.shopping.entity.Product;
 import com.shopping.entity.ShoppingRecord;
+import com.shopping.lock.DistributedLock;
+import com.shopping.lock.DistributedLockManager;
 import com.shopping.service.ProductService;
 import com.shopping.service.ShoppingRecordService;
 import org.springframework.stereotype.Controller;
@@ -26,6 +28,8 @@ public class ShoppingRecordController {
     private ProductService productService;
     @Resource
     private ShoppingRecordService shoppingRecordService;
+    @Resource
+    private DistributedLockManager distributedLockManager;
 
     @RequestMapping(value = "/shopping_record")
     public String shopping_record(){
@@ -42,25 +46,38 @@ public class ShoppingRecordController {
     public Map<String,Object> addShoppingRecord(int userId,int productId,int counts){
         System.out.println("我添加了"+userId+" "+productId);
         String result = null;
-        Product product = productService.getProduct(productId);
-        if(counts<=product.getCounts()) {
-            ShoppingRecord shoppingRecord = new ShoppingRecord();
-            shoppingRecord.setUserId(userId);
-            shoppingRecord.setProductId(productId);
-            shoppingRecord.setProductPrice(product.getPrice() * counts);
-            shoppingRecord.setCounts(counts);
-            shoppingRecord.setOrderStatus(0);
-            Date date = new Date();
-            SimpleDateFormat sf = new SimpleDateFormat("yyyy-MM-dd HH-mm-ss");
-            shoppingRecord.setTime(sf.format(date));
-            product.setCounts(product.getCounts()-counts);
-            productService.updateProduct(product);
-            shoppingRecordService.addShoppingRecord(shoppingRecord);
-            result = "success";
+        DistributedLock lock = distributedLockManager.getLock();
+        String lockKey = "product_lock_" + productId;
+        
+        try {
+            // 尝试获取锁，等待5秒，锁自动释放时间10秒
+            if (lock.tryLock(lockKey, 5000, 10000)) {
+                Product product = productService.getProduct(productId);
+                if(counts<=product.getCounts()) {
+                    ShoppingRecord shoppingRecord = new ShoppingRecord();
+                    shoppingRecord.setUserId(userId);
+                    shoppingRecord.setProductId(productId);
+                    shoppingRecord.setProductPrice(product.getPrice() * counts);
+                    shoppingRecord.setCounts(counts);
+                    shoppingRecord.setOrderStatus(0);
+                    Date date = new Date();
+                    SimpleDateFormat sf = new SimpleDateFormat("yyyy-MM-dd HH-mm-ss");
+                    shoppingRecord.setTime(sf.format(date));
+                    product.setCounts(product.getCounts()-counts);
+                    productService.updateProduct(product);
+                    shoppingRecordService.addShoppingRecord(shoppingRecord);
+                    result = "success";
+                }
+                else{
+                    result = "unEnough";
+                }
+            } else {
+                result = "timeout";
+            }
+        } finally {
+            lock.release(lockKey);
         }
-        else{
-            result = "unEnough";
-        }
+        
         Map<String,Object> resultMap = new HashMap<String,Object>();
         resultMap.put("result",result);
         return resultMap;
